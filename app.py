@@ -13,7 +13,7 @@ from main import (
     ingest_new_documents,
     load_index,
     retrieve_sources,
-    save_uploaded_pdf,
+    save_uploaded_file,
 )
 
 PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -162,14 +162,14 @@ def clear_caches():
 
 def index_uploaded_documents(uploads, category, vector_store, indexed_files):
     """
-    Saves the uploaded PDFs, ingests them into the on-disk FAISS index with live progress,
+    Saves the uploaded documents, ingests them into the on-disk FAISS index with live progress,
     and reports what happened. Returns a short status message for the caller to surface.
     """
     with st.status("Preparing upload...", expanded=True) as status:
         records = []
         for upload in uploads:
             status.write(f"Saving `{upload.name}` to `docs/{category}/`")
-            records.append(save_uploaded_pdf(upload.getvalue(), DOCS_DIR, category, upload.name))
+            records.append(save_uploaded_file(upload.getvalue(), DOCS_DIR, category, upload.name))
 
         pending, skipped = [], []
         for record in records:
@@ -246,7 +246,7 @@ def main():
     if vector_store is None:
         st.error(
             f"No FAISS index found at `{INDEX_DIR}`.\n\n"
-            "Run `uv run python main.py` once to ingest the PDFs from `docs/`, then reload this page."
+            "Run `uv run python main.py` once to ingest the documents from `docs/`, then reload this page."
         )
         st.stop()
 
@@ -276,15 +276,15 @@ def main():
 
         st.divider()
         st.header("Add Documents")
-        st.caption("Drop PDFs here to index them without touching the terminal.")
+        st.caption("Drop PDFs or Markdown files here to index them without touching the terminal.")
         target_category = st.selectbox(
             "Target folder",
             options=get_doc_categories(DOCS_DIR),
             format_func=lambda name: "docs/ (general)" if name == "general" else f"docs/{name}/",
         )
         uploads = st.file_uploader(
-            "PDF files",
-            type=["pdf"],
+            "Documents",
+            type=["pdf", "md"],
             accept_multiple_files=True,
             label_visibility="collapsed",
         )

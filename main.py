@@ -2,7 +2,7 @@ import asyncio
 import hashlib
 import json
 import os
-from langchain_community.document_loaders import PyPDFLoader
+from langchain_community.document_loaders import PyPDFLoader, TextLoader
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_ollama import OllamaEmbeddings, ChatOllama
 from langchain_community.vectorstores import FAISS
@@ -11,6 +11,7 @@ from langchain_core.runnables import RunnableLambda, RunnablePassthrough
 from langchain_core.output_parsers import StrOutputParser
 
 INDEX_METADATA_FILE = "indexed_files.json"
+SUPPORTED_EXTENSIONS = {".pdf", ".md"}
 
 def get_file_hash(file_path: str) -> str:
     """Computes SHA-256 hash for a file to track file identity and modifications."""
@@ -77,7 +78,7 @@ def save_indexed_files(indexed_files, index_dir="faiss_index"):
 
 def scan_docs_directory(docs_dir, indexed_files):
     """
-    Recursively scans docs_dir for PDF files across all subdirectories.
+    Recursively scans docs_dir for supported documents (PDF, Markdown) across all subdirectories.
     Derives category from folder name (relative to docs_dir).
     Performs deduplication against already indexed files by relative path, filename, and content hash.
     """
@@ -85,23 +86,23 @@ def scan_docs_directory(docs_dir, indexed_files):
         os.makedirs(docs_dir, exist_ok=True)
         return [], []
 
-    pdf_files = []
+    doc_files = []
     for root, dirs, files in os.walk(docs_dir):
         # Ignore hidden folders
         dirs[:] = [d for d in dirs if not d.startswith(".")]
         for file in sorted(files):
-            if file.lower().endswith(".pdf") and not file.startswith("."):
-                pdf_files.append(os.path.join(root, file))
+            if not file.startswith(".") and os.path.splitext(file)[1].lower() in SUPPORTED_EXTENSIONS:
+                doc_files.append(os.path.join(root, file))
 
     new_files = []
     existing_files = []
 
-    for pdf_path in pdf_files:
-        rel_path = os.path.relpath(pdf_path, docs_dir)
-        filename = os.path.basename(pdf_path)
+    for doc_path in doc_files:
+        rel_path = os.path.relpath(doc_path, docs_dir)
+        filename = os.path.basename(doc_path)
         rel_dir = os.path.dirname(rel_path)
         category = "general" if not rel_dir or rel_dir == "." else rel_dir
-        current_hash = get_file_hash(pdf_path)
+        current_hash = get_file_hash(doc_path)
 
         # Check if already indexed by relative path, filename, or content hash
         is_already_indexed = False
@@ -121,7 +122,7 @@ def scan_docs_directory(docs_dir, indexed_files):
                     break
 
         file_record = {
-            "path": pdf_path,
+            "path": doc_path,
             "rel_path": rel_path,
             "filename": filename,
             "category": category,
@@ -136,8 +137,14 @@ def scan_docs_directory(docs_dir, indexed_files):
     return existing_files, new_files
 
 async def load_document(file_path):
-    """Load the document lazily page by page."""
-    loader = PyPDFLoader(file_path)
+    """Loads a supported document (PDF or Markdown) lazily."""
+    ext = os.path.splitext(file_path)[1].lower()
+    if ext == ".md":
+        loader = TextLoader(file_path, encoding="utf-8")
+    elif ext == ".pdf":
+        loader = PyPDFLoader(file_path)
+    else:
+        raise ValueError(f"Unsupported file type: {file_path}")
     return loader.alazy_load()
 
 async def split_document(doc_iterator, category="general", filename=None, file_hash=None, chunk_size=1000, chunk_overlap=200):
@@ -300,14 +307,16 @@ def get_doc_categories(docs_dir, default="general"):
                 categories.add(entry)
     return sorted(categories)
 
-def save_uploaded_pdf(uploaded_bytes, docs_dir, category, filename):
+def save_uploaded_file(uploaded_bytes, docs_dir, category, filename):
     """
-    Writes an uploaded PDF into the docs/<category> folder and returns a file record
-    in the same shape the ingestion pipeline expects. Rejects non-PDF files and
-    flattens the filename so an upload cannot escape the docs directory.
+    Writes an uploaded supported document into the docs/<category> folder and returns
+    a file record in the same shape the ingestion pipeline expects. Rejects
+    unsupported file types and flattens the filename so an upload cannot escape the
+    docs directory.
     """
-    if not filename.lower().endswith(".pdf"):
-        raise ValueError(f"Only PDF files are supported (rejected: {filename})")
+    if os.path.splitext(filename)[1].lower() not in SUPPORTED_EXTENSIONS:
+        allowed = ", ".join(sorted(SUPPORTED_EXTENSIONS))
+        raise ValueError(f"Unsupported file type {filename} (allowed: {allowed})")
 
     safe_name = os.path.basename(filename)
     safe_category = os.path.basename(category) if category else "general"
@@ -619,7 +628,7 @@ async def main():
     print(f"\nRecursively scanning documents in: {docs_dir}")
     existing_files, new_files = scan_docs_directory(docs_dir, indexed_files)
 
-    print(f"Document scan results: {len(existing_files) + len(new_files)} total PDF(s) found.")
+    print(f"Document scan results: {len(existing_files) + len(new_files)} total document(s) found.")
     print(f" - Already indexed: {len(existing_files)} file(s)")
     for ef in existing_files:
         print(f"   * [{ef['category']}] {ef['filename']} (Skipped - already up to date)")
@@ -649,7 +658,7 @@ async def main():
         print(f"\nVerified vector store size: {total_vectors} document chunks.")
         await start_conversation(vector_store, indexed_files=indexed_files)
     else:
-        print("\nError: No vector store available. Please add PDF documents to 'docs/' and re-run.")
+        print("\nError: No vector store available. Please add PDF or Markdown documents to 'docs/' and re-run.")
 
 if __name__ == "__main__":
     try:
