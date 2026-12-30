@@ -2,11 +2,17 @@ import asyncio
 import hashlib
 import json
 import os
+from typing import Any
+
+import faiss
+import numpy as np
 from langchain_community.document_loaders import PyPDFLoader, TextLoader
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_ollama import OllamaEmbeddings, ChatOllama
 from langchain_community.vectorstores import FAISS
+from langchain_core.documents import Document
 from langchain_core.prompts import ChatPromptTemplate
+from langchain_core.retrievers import BaseRetriever
 from langchain_core.runnables import RunnableLambda, RunnablePassthrough
 from langchain_core.output_parsers import StrOutputParser
 
@@ -459,25 +465,87 @@ def select_topic_filter(categories, documents):
     print(f"Invalid selection '{user_choice}'. Defaulting to All Topics & Documents.")
     return None
 
-def build_retriever(vector_store, active_filter=None):
+def metadata_matches_filter(metadata, active_filter):
+    """Checks a chunk's metadata against a topic (category) or filename scope."""
+    filter_type = active_filter.get("type")
+    filter_val = str(active_filter.get("value", "")).lower()
+
+    if filter_type == "category":
+        return (metadata.get("category") or "general").lower() == filter_val
+    if filter_type == "filename":
+        filename = metadata.get("filename") or os.path.basename(metadata.get("source", ""))
+        return filename.lower() == filter_val
+    return True
+
+
+def get_filtered_vector_ids(vector_store, active_filter):
     """
-    Builds the FAISS retriever, applying the optional topic/document metadata filter.
+    Returns the FAISS vector ids whose chunk metadata matches the scope filter.
+    Collecting ids up front lets the search run only over the selected topic/document
+    instead of searching the whole index and discarding non-matching hits afterwards.
     """
-    # Configure search kwargs with optional metadata filter
-    search_kwargs = {"k": 4}
+    matching_ids = []
+    for vector_id, doc_id in vector_store.index_to_docstore_id.items():
+        doc = vector_store.docstore.search(doc_id)
+        if isinstance(doc, Document) and metadata_matches_filter(doc.metadata, active_filter):
+            matching_ids.append(int(vector_id))
+    return matching_ids
+
+
+def search_selected_vectors(vector_store, query_embedding, vector_ids, k):
+    """Runs a FAISS similarity search restricted to `vector_ids` via an ID selector."""
+    vector = np.array([query_embedding], dtype="float32")
+    if getattr(vector_store, "_normalize_L2", False):
+        faiss.normalize_L2(vector)
+
+    selector = faiss.IDSelectorBatch(vector_ids)
+    _scores, indices = vector_store.index.search(
+        vector,
+        min(k, len(vector_ids)),
+        params=faiss.SearchParameters(sel=selector),
+    )
+
+    docs = []
+    for vector_id in indices[0]:
+        if vector_id == -1:
+            continue
+        doc = vector_store.docstore.search(vector_store.index_to_docstore_id[int(vector_id)])
+        if isinstance(doc, Document):
+            docs.append(doc)
+    return docs
+
+
+class FilteredFaissRetriever(BaseRetriever):
+    """Retriever whose metadata scope restricts the FAISS search space itself."""
+
+    vector_store: Any
+    active_filter: dict[str, Any]
+    k: int = 4
+
+    def _get_relevant_documents(self, query, *, run_manager=None):
+        vector_ids = get_filtered_vector_ids(self.vector_store, self.active_filter)
+        if not vector_ids:
+            return []
+        query_embedding = self.vector_store.embeddings.embed_query(query)
+        return search_selected_vectors(self.vector_store, query_embedding, vector_ids, self.k)
+
+    async def _aget_relevant_documents(self, query, *, run_manager=None):
+        vector_ids = get_filtered_vector_ids(self.vector_store, self.active_filter)
+        if not vector_ids:
+            return []
+        query_embedding = await self.vector_store.embeddings.aembed_query(query)
+        return search_selected_vectors(self.vector_store, query_embedding, vector_ids, self.k)
+
+
+def build_retriever(vector_store, active_filter=None, k=4):
+    """
+    Builds the retriever. With an active topic/document filter, the search is restricted
+    to the vectors belonging to that scope (pre-filter); without a filter it searches
+    the whole index.
+    """
     if active_filter:
-        filter_type = active_filter.get("type")
-        filter_val = active_filter.get("value")
-
-        if filter_type == "category":
-            search_kwargs["filter"] = lambda m: m.get("category", "general").lower() == filter_val.lower()
-        elif filter_type == "filename":
-            search_kwargs["filter"] = lambda m: (
-                m.get("filename", "").lower() == filter_val.lower()
-                or os.path.basename(m.get("source", "")).lower() == filter_val.lower()
-            )
-
-    return vector_store.as_retriever(search_kwargs=search_kwargs)
+        return FilteredFaissRetriever(vector_store=vector_store, active_filter=active_filter, k=k)
+    return vector_store.as_retriever(search_kwargs={"k": k})
 
 def format_docs(docs):
     """Renders retrieved chunks as prompt context tagged with their topic and source."""
