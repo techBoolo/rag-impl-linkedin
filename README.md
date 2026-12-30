@@ -1,4 +1,4 @@
-# RAG Project: Drag-and-Drop PDF Upload & On-Demand Indexing
+# RAG Project: End-to-End Local RAG System with LangChain, Ollama & Streamlit
 
 This project is an end-to-end local Retrieval-Augmented Generation (RAG) system built with **LangChain**, **Ollama**, and **Python**. It dynamically scans a `docs/` directory, tracks already-indexed files using cryptographic hashes to prevent duplicates, incrementally batch-embeds newly added PDFs into a persistent FAISS vector store, and provides both an interactive terminal chatbot and a Streamlit web chat interface to answer questions across documents.
 
@@ -32,7 +32,7 @@ This project is an end-to-end local Retrieval-Augmented Generation (RAG) system 
 - [uv](https://github.com/astral-sh/uv) installed.
 
 ### 2. Pull the Models
-Ensure the `llama3.1` and `nomic-embed-text` models are available locally:
+Ensure the `llama3.1(could be any generative llm)` and `nomic-embed-text(could be any text embedding model)` models are available locally:
 ```bash
 ollama pull llama3.1
 ollama pull nomic-embed-text
